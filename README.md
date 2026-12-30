@@ -159,7 +159,7 @@ Measured on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lak
 
 - Every successful run reconciled exactly (`rows_clean + rows_duplicate + rows_rejected == rows_in`).
 - All 354 rejected rows in the real NOAA dataset were real invalid/non-ship MMSIs (e.g. placeholder `123456789` "TURN TWO", buoy `941218891` "SCANDIA BUOY 1", prefix-8 `868233290` "VALKYRIE" outside ITU-R M.585 ship station MID range `201..775`).
-- All 15 automated pytest cases pass (`pytest -v`).
+- All 16 automated pytest cases pass (`pytest -v`).
 
 ### Query Optimization Benchmark (`scripts/benchmark_optimization.py`)
 
@@ -184,10 +184,11 @@ On Windows PowerShell, put each `databricks` command on one line (PowerShell doe
    ```bash
    python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 250000
    ```
-2. **Authenticate the Databricks CLI** with your Free Edition workspace URL and a Personal Access Token (PAT):
+2. **Sign in with the Databricks CLI** through your browser (no access token needed):
    ```bash
-   databricks auth login --host https://<your-workspace>.cloud.databricks.com
+   databricks auth login --host https://<your-workspace>.cloud.databricks.com --profile DEFAULT
    ```
+   If `DATABRICKS_HOST` or `DATABRICKS_TOKEN` is set in your terminal, clear it first, because it overrides this login.
 3. **Validate and deploy the dev bundle** (creates `workspace.ais_dev`, volume `raw_ais`, serverless job, and AI/BI dashboard):
    ```bash
    databricks bundle validate -t dev \

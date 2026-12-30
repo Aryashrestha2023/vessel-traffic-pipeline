@@ -23,7 +23,7 @@
     {
       "name": "regional_activity",
       "displayName": "Gold Regional Coastal Activity",
-      "query": "SELECT region_label, SUM(position_reports) AS position_reports, ROUND(AVG(avg_sog_knots), 2) AS avg_sog_knots FROM gold_regional_activity GROUP BY region_label ORDER BY position_reports DESC"
+      "query": "SELECT region_label, SUM(position_reports) AS position_reports, ROUND(SUM(avg_sog_knots * position_reports) / NULLIF(SUM(position_reports), 0), 2) AS avg_sog_knots FROM gold_regional_activity GROUP BY region_label ORDER BY position_reports DESC"
     },
     {
       "name": "rejected_reasons",
@@ -172,7 +172,7 @@
               }
             ],
             "spec": {
-              "version": 1,
+              "version": 2,
               "widgetType": "table",
               "frame": { "showTitle": true, "title": "Pipeline Run Log" },
               "encodings": {
@@ -317,7 +317,7 @@
               }
             ],
             "spec": {
-              "version": 1,
+              "version": 2,
               "widgetType": "table",
               "frame": { "showTitle": true, "title": "Quarantined Rows by Reason" },
               "encodings": {

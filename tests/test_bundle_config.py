@@ -89,11 +89,54 @@ def test_dashboard_lvdash_json_structure() -> None:
     ):
         assert expected_table in all_sql
 
+    # Gold rows are already averages, so averaging them again ignores how many reports each covers
+    assert "AVG(avg_" not in all_sql
+
     dash_res = yaml.safe_load(
         (REPO_ROOT / "resources/ais_dashboard.yml").read_text(encoding="utf-8")
     )["resources"]["dashboards"]["ais_operations_dashboard"]
     assert dash_res["dataset_catalog"] == "${var.catalog}"
     assert dash_res["dataset_schema"] == "${var.schema}"
+
+
+def test_dashboard_widgets_match_lakeview_format() -> None:
+    """Databricks shows "Invalid widget definition" when `spec.version` is wrong for the widget type.
+
+    Versions and required encodings come from the widget reference in
+    https://github.com/databricks/databricks-agent-skills (databricks-aibi-dashboards).
+    """
+    versions = {"counter": 2, "table": 2, "bar": 3}
+    encoding_keys = {"counter": {"value"}, "table": {"columns"}, "bar": {"x", "y"}}
+    dash = json.loads(
+        (REPO_ROOT / "dashboards/ais_operations.lvdash.json").read_text(encoding="utf-8")
+    )
+    datasets = {ds["name"] for ds in dash["datasets"]}
+    widgets = [item["widget"] for page in dash["pages"] for item in page["layout"]]
+    assert len({w["name"] for w in widgets}) == len(widgets)
+
+    for widget in widgets:
+        name = widget["name"]
+        if "textbox_spec" in widget:
+            assert "spec" not in widget, name
+            continue
+
+        spec = widget["spec"]
+        widget_type = spec["widgetType"]
+        assert spec["version"] == versions[widget_type], name
+        assert set(spec) == {"version", "widgetType", "frame", "encodings"}, name
+        assert set(spec["encodings"]) == encoding_keys[widget_type], name
+
+        if widget_type == "table":
+            encodings = spec["encodings"]["columns"]
+            assert all(set(column) == {"fieldName", "displayName"} for column in encodings), name
+        else:
+            encodings = list(spec["encodings"].values())
+        if widget_type == "bar":
+            assert all(e["scale"]["type"] for e in encodings), name
+
+        (query,) = [q["query"] for q in widget["queries"]]
+        assert query["datasetName"] in datasets, name
+        assert [e["fieldName"] for e in encodings] == [f["name"] for f in query["fields"]], name
 
 
 def test_azure_devops_pipeline_yaml() -> None:
