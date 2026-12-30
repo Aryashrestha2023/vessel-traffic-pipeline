@@ -1,0 +1,40 @@
+# Data files and local Delta warehouse (never commit raw or processed data)
+data/
+warehouse/
+*.csv
+*.csv.zst
+*.zst
+*.parquet
+*.orc
+*.delta
+
+# Secrets and local configuration
+.env
+.env.*
+.databrickscfg
+*.pem
+*.key
+
+# Python & build artifacts
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Spark / Derby local artifacts
+metastore_db/
+derby.log
+spark-warehouse/
+
+# Databricks bundle local state
+.databricks/
+
+# Local dashboard output (keep docs/images/ screenshots only)
+local_output/

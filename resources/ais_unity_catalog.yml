@@ -1,0 +1,18 @@
+# Unity Catalog schema and managed volume per target (ais_dev vs ais_prod).
+# Upload locally downloaded NOAA AIS CSV files to:
+#   /Volumes/${var.catalog}/${var.schema}/${var.volume_name}/
+
+resources:
+  schemas:
+    ais_schema:
+      catalog_name: ${var.catalog}
+      name: ${var.schema}
+      comment: "NOAA MarineCadastre AIS vessel traffic medallion tables (${bundle.target})"
+
+  volumes:
+    raw_ais_volume:
+      catalog_name: ${var.catalog}
+      schema_name: ${resources.schemas.ais_schema.name}
+      name: ${var.volume_name}
+      volume_type: MANAGED
+      comment: "Landing volume for manually uploaded NOAA MarineCadastre AIS CSV files"

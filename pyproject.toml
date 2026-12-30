@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ais-vessel-traffic-pipeline"
+version = "0.1.0"
+description = "NOAA MarineCadastre AIS vessel traffic medallion pipeline for local Spark/Delta and Databricks Free Edition."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31.0",
+    "zstandard>=0.22.0",
+]
+
+[project.optional-dependencies]
+local = [
+    "pyspark==4.0.1",
+    "delta-spark==4.0.0",
+    "pytest>=8.0.0",
+    "pyyaml>=6.0.0",
+]
+
+[project.scripts]
+ais-pipeline = "ais_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

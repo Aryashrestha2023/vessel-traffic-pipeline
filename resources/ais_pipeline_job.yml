@@ -1,0 +1,51 @@
+# Scheduled Databricks serverless job for the AIS medallion pipeline.
+# Compatible with Databricks Free Edition:
+#   - Uses serverless `environments` + `environment_key` (no job_clusters)
+#   - Retries transient failures twice with 60s backoff
+#   - Emails alert_email on failure
+
+resources:
+  jobs:
+    ais_medallion_job:
+      name: "[${bundle.target}] AIS Vessel Traffic Medallion Pipeline"
+      description: "Ingests NOAA MarineCadastre AIS CSVs from Unity Catalog Volume through Bronze -> Silver/Rejected -> Gold and logs run metrics."
+      max_concurrent_runs: 1
+
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: "UTC"
+        pause_status: ${var.schedule_pause_status}
+
+      email_notifications:
+        on_failure:
+          - ${var.alert_email}
+        no_alert_for_skipped_runs: true
+
+      tasks:
+        - task_key: run_ais_medallion
+          environment_key: ais_serverless_env
+          max_retries: 2
+          min_retry_interval_millis: 60000
+          retry_on_timeout: true
+          timeout_seconds: 1800
+          python_wheel_task:
+            package_name: ais_pipeline
+            entry_point: main
+            parameters:
+              - "--mode"
+              - "unity_catalog"
+              - "--input-path"
+              - "/Volumes/${var.catalog}/${var.schema}/${var.volume_name}"
+              - "--catalog"
+              - "${var.catalog}"
+              - "--schema"
+              - "${var.schema}"
+              - "--show-summary"
+
+      environments:
+        - environment_key: ais_serverless_env
+          spec:
+            environment_version: "2"
+            dependencies:
+              # Bump pyproject.toml version on new releases so serverless refreshes its cached environment
+              - "/Workspace${workspace.root_path}/artifacts/.internal/ais_vessel_traffic_pipeline-0.1.0-py3-none-any.whl"

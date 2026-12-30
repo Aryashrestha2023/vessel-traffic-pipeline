@@ -1,0 +1,335 @@
+{
+  "datasets": [
+    {
+      "name": "run_log_summary",
+      "displayName": "Pipeline Run Log",
+      "query": "SELECT run_id, started_at, finished_at, run_duration_sec, source_path, status, rows_in, rows_clean, rows_duplicate, rows_rejected, data_delay_hours, error_message FROM pipeline_run_log ORDER BY started_at DESC"
+    },
+    {
+      "name": "latest_kpis",
+      "displayName": "Latest Pipeline KPIs",
+      "query": "SELECT COALESCE(SUM(rows_in), 0) AS total_rows_processed, COALESCE(SUM(rows_rejected), 0) AS total_rows_rejected, ROUND(AVG(CASE WHEN status = 'SUCCESS' THEN run_duration_sec END), 2) AS avg_run_time_sec, MAX_BY(data_delay_hours, CASE WHEN status = 'SUCCESS' THEN started_at END) AS latest_data_delay_hours, SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed_runs FROM pipeline_run_log"
+    },
+    {
+      "name": "ships_per_day",
+      "displayName": "Gold Ships per Day",
+      "query": "SELECT event_date, distinct_vessels, position_reports, moving_vessels, avg_sog_knots, max_sog_knots FROM gold_ships_per_day ORDER BY event_date ASC"
+    },
+    {
+      "name": "speed_by_vessel_type",
+      "displayName": "Gold Average Speed by Vessel Category",
+      "query": "SELECT vessel_category, SUM(distinct_vessels) AS distinct_vessels, SUM(position_reports) AS position_reports, ROUND(SUM(avg_sog_knots * position_reports) / NULLIF(SUM(position_reports), 0), 2) AS weighted_avg_sog_knots, ROUND(MAX(max_sog_knots), 2) AS max_sog_knots FROM gold_avg_speed_by_vessel_type GROUP BY vessel_category ORDER BY weighted_avg_sog_knots DESC"
+    },
+    {
+      "name": "regional_activity",
+      "displayName": "Gold Regional Coastal Activity",
+      "query": "SELECT region_label, SUM(position_reports) AS position_reports, ROUND(AVG(avg_sog_knots), 2) AS avg_sog_knots FROM gold_regional_activity GROUP BY region_label ORDER BY position_reports DESC"
+    },
+    {
+      "name": "rejected_reasons",
+      "displayName": "Quarantined Rows by Reason",
+      "query": "SELECT rejection_reason, COUNT(*) AS rejected_rows FROM ais_rejected GROUP BY rejection_reason ORDER BY rejected_rows DESC"
+    }
+  ],
+  "pages": [
+    {
+      "name": "ops_and_traffic",
+      "displayName": "Pipeline Health & Vessel Traffic",
+      "layout": [
+        {
+          "position": { "x": 0, "y": 0, "width": 6, "height": 1 },
+          "widget": {
+            "name": "title_banner",
+            "textbox_spec": "# NOAA AIS Vessel Traffic Pipeline — Operations & Gold Dashboard"
+          }
+        },
+        {
+          "position": { "x": 0, "y": 1, "width": 2, "height": 2 },
+          "widget": {
+            "name": "kpi_rows_processed",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "total_rows_processed", "expression": "`total_rows_processed`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": { "showTitle": true, "title": "Total Rows Processed" },
+              "encodings": {
+                "value": { "fieldName": "total_rows_processed", "displayName": "Rows Processed" }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 2, "y": 1, "width": 2, "height": 2 },
+          "widget": {
+            "name": "kpi_rows_rejected",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "total_rows_rejected", "expression": "`total_rows_rejected`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": { "showTitle": true, "title": "Rejected Rows Logged" },
+              "encodings": {
+                "value": { "fieldName": "total_rows_rejected", "displayName": "Rejected Rows" }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 4, "y": 1, "width": 1, "height": 2 },
+          "widget": {
+            "name": "kpi_avg_runtime",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "avg_run_time_sec", "expression": "`avg_run_time_sec`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": { "showTitle": true, "title": "Avg Run Time (s)" },
+              "encodings": {
+                "value": { "fieldName": "avg_run_time_sec", "displayName": "Seconds" }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 5, "y": 1, "width": 1, "height": 2 },
+          "widget": {
+            "name": "kpi_data_delay",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "latest_kpis",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "latest_data_delay_hours", "expression": "`latest_data_delay_hours`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": { "showTitle": true, "title": "Data Delay (hrs)" },
+              "encodings": {
+                "value": { "fieldName": "latest_data_delay_hours", "displayName": "Hours" }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 0, "y": 3, "width": 6, "height": 5 },
+          "widget": {
+            "name": "tbl_run_log",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "run_log_summary",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "started_at", "expression": "`started_at`" },
+                    { "name": "status", "expression": "`status`" },
+                    { "name": "rows_in", "expression": "`rows_in`" },
+                    { "name": "rows_clean", "expression": "`rows_clean`" },
+                    { "name": "rows_duplicate", "expression": "`rows_duplicate`" },
+                    { "name": "rows_rejected", "expression": "`rows_rejected`" },
+                    { "name": "run_duration_sec", "expression": "`run_duration_sec`" },
+                    { "name": "data_delay_hours", "expression": "`data_delay_hours`" },
+                    { "name": "error_message", "expression": "`error_message`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "frame": { "showTitle": true, "title": "Pipeline Run Log" },
+              "encodings": {
+                "columns": [
+                  { "fieldName": "started_at", "displayName": "Started (UTC)" },
+                  { "fieldName": "status", "displayName": "Status" },
+                  { "fieldName": "rows_in", "displayName": "Rows In" },
+                  { "fieldName": "rows_clean", "displayName": "Clean" },
+                  { "fieldName": "rows_duplicate", "displayName": "Duplicate" },
+                  { "fieldName": "rows_rejected", "displayName": "Rejected" },
+                  { "fieldName": "run_duration_sec", "displayName": "Run Time (s)" },
+                  { "fieldName": "data_delay_hours", "displayName": "Data Delay (h)" },
+                  { "fieldName": "error_message", "displayName": "Error" }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 0, "y": 8, "width": 3, "height": 5 },
+          "widget": {
+            "name": "bar_ships_per_day",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ships_per_day",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "event_date", "expression": "`event_date`" },
+                    { "name": "distinct_vessels", "expression": "`distinct_vessels`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": { "showTitle": true, "title": "Distinct Ships per Day" },
+              "encodings": {
+                "x": {
+                  "fieldName": "event_date",
+                  "displayName": "Date (UTC)",
+                  "scale": { "type": "categorical" }
+                },
+                "y": {
+                  "fieldName": "distinct_vessels",
+                  "displayName": "Distinct Ships",
+                  "scale": { "type": "quantitative" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 3, "y": 8, "width": 3, "height": 5 },
+          "widget": {
+            "name": "bar_speed_by_category",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "speed_by_vessel_type",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "vessel_category", "expression": "`vessel_category`" },
+                    { "name": "weighted_avg_sog_knots", "expression": "`weighted_avg_sog_knots`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": { "showTitle": true, "title": "Average Speed (Knots) by Vessel Category" },
+              "encodings": {
+                "x": {
+                  "fieldName": "vessel_category",
+                  "displayName": "Vessel Category",
+                  "scale": { "type": "categorical" }
+                },
+                "y": {
+                  "fieldName": "weighted_avg_sog_knots",
+                  "displayName": "Avg Speed (kn)",
+                  "scale": { "type": "quantitative" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 0, "y": 13, "width": 3, "height": 4 },
+          "widget": {
+            "name": "bar_regional_activity",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "regional_activity",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "region_label", "expression": "`region_label`" },
+                    { "name": "position_reports", "expression": "`position_reports`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": { "showTitle": true, "title": "Position Reports by Coastal Corridor" },
+              "encodings": {
+                "x": {
+                  "fieldName": "region_label",
+                  "displayName": "Region",
+                  "scale": { "type": "categorical" }
+                },
+                "y": {
+                  "fieldName": "position_reports",
+                  "displayName": "Reports",
+                  "scale": { "type": "quantitative" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "position": { "x": 3, "y": 13, "width": 3, "height": 4 },
+          "widget": {
+            "name": "tbl_rejected_reasons",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "rejected_reasons",
+                  "disaggregated": true,
+                  "fields": [
+                    { "name": "rejection_reason", "expression": "`rejection_reason`" },
+                    { "name": "rejected_rows", "expression": "`rejected_rows`" }
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "frame": { "showTitle": true, "title": "Quarantined Rows by Reason" },
+              "encodings": {
+                "columns": [
+                  { "fieldName": "rejection_reason", "displayName": "Rejection Reason" },
+                  { "fieldName": "rejected_rows", "displayName": "Count" }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

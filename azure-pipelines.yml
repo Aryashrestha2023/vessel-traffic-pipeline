@@ -1,0 +1,151 @@
+# Azure DevOps CI/CD pipeline for the NOAA AIS Databricks Asset Bundle.
+#
+# Prerequisites in Azure DevOps (Project Settings -> Pipelines -> Library):
+#   Create a variable group named `databricks-ais-pipeline` containing:
+#     - DATABRICKS_HOST          (e.g. https://dbc-xxxxxxxx-xxxx.cloud.databricks.com)
+#     - DATABRICKS_TOKEN         (secret: Personal Access Token for Free Edition, or SP OAuth in enterprise)
+#     - DATABRICKS_WAREHOUSE_ID  (your SQL Warehouse ID)
+#     - ALERT_EMAIL              (email address for job failure alerts)
+#   Create an Azure DevOps Environment named `prod` with a manual approval check.
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+variables:
+  - group: databricks-ais-pipeline
+  - name: pythonVersion
+    value: "3.12"
+
+stages:
+  - stage: Test
+    displayName: "Unit & Integration Tests (Spark + Delta)"
+    jobs:
+      - job: PytestAndBuild
+        displayName: "Run pytest and build wheel"
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - task: UsePythonVersion@0
+            displayName: "Use Python $(pythonVersion)"
+            inputs:
+              versionSpec: "$(pythonVersion)"
+
+          - task: JavaToolInstaller@0
+            displayName: "Use Java 21 for PySpark 4"
+            inputs:
+              versionSpec: "21"
+              jdkArchitectureOption: "x64"
+              jdkSourceOption: "PreInstalled"
+
+          - script: |
+              python -m pip install --upgrade pip build
+              pip install -r requirements.txt
+              pip install --no-deps -e .
+            displayName: "Install Python and Spark/Delta dependencies"
+
+          - script: |
+              pytest --junitxml=test-results.xml
+            displayName: "Run cleaning, idempotency, failure-logging, and bundle-config tests"
+
+          - task: PublishTestResults@2
+            displayName: "Publish JUnit test results"
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: "JUnit"
+              testResultsFiles: "test-results.xml"
+              failTaskOnFailedTests: true
+
+          - script: |
+              python -m build --wheel
+              ls -lh dist/
+            displayName: "Build Python wheel artifact"
+
+  - stage: ValidateAndDeployDev
+    displayName: "Validate Bundle & Deploy to Dev"
+    dependsOn: Test
+    condition: succeeded()
+    jobs:
+      - job: ValidateAndDeployDevJob
+        displayName: "Validate (PR + main) and deploy dev (main)"
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - task: UsePythonVersion@0
+            displayName: "Use Python $(pythonVersion)"
+            inputs:
+              versionSpec: "$(pythonVersion)"
+
+          - script: |
+              python -m pip install --upgrade pip build
+              curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+              databricks --version
+            displayName: "Install build tool and Databricks CLI"
+
+          - script: |
+              databricks bundle validate -t dev \
+                --var="warehouse_id=$(DATABRICKS_WAREHOUSE_ID)" \
+                --var="alert_email=$(ALERT_EMAIL)"
+            displayName: "Validate Databricks Asset Bundle (dev)"
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN)
+
+          - script: |
+              databricks bundle deploy -t dev \
+                --var="warehouse_id=$(DATABRICKS_WAREHOUSE_ID)" \
+                --var="alert_email=$(ALERT_EMAIL)"
+            displayName: "Deploy Databricks Asset Bundle (dev)"
+            condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+            env:
+              DATABRICKS_HOST: $(DATABRICKS_HOST)
+              DATABRICKS_TOKEN: $(DATABRICKS_TOKEN)
+
+  - stage: DeployProd
+    displayName: "Deploy to Prod (Manual Approval)"
+    dependsOn: ValidateAndDeployDev
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployProdJob
+        displayName: "Validate and deploy prod schema & scheduled job"
+        pool:
+          vmImage: ubuntu-latest
+        environment: "prod"
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: UsePythonVersion@0
+                  displayName: "Use Python $(pythonVersion)"
+                  inputs:
+                    versionSpec: "$(pythonVersion)"
+
+                - script: |
+                    python -m pip install --upgrade pip build
+                    curl -fsSL https://raw.githubusercontent.com/databricks/setup-cli/main/install.sh | sh
+                    databricks --version
+                  displayName: "Install build tool and Databricks CLI"
+
+                - script: |
+                    databricks bundle validate -t prod \
+                      --var="warehouse_id=$(DATABRICKS_WAREHOUSE_ID)" \
+                      --var="alert_email=$(ALERT_EMAIL)"
+                    databricks bundle deploy -t prod \
+                      --var="warehouse_id=$(DATABRICKS_WAREHOUSE_ID)" \
+                      --var="alert_email=$(ALERT_EMAIL)"
+                  displayName: "Validate and deploy Databricks Asset Bundle (prod)"
+                  env:
+                    DATABRICKS_HOST: $(DATABRICKS_HOST)
+                    DATABRICKS_TOKEN: $(DATABRICKS_TOKEN)

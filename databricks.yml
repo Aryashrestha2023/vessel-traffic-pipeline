@@ -1,0 +1,64 @@
+# Databricks Asset Bundle for the NOAA AIS Vessel Traffic Pipeline.
+# Designed for Databricks Free Edition:
+#   - Serverless compute only (no custom job clusters)
+#   - Single workspace/metastore -> dev and prod isolated via separate schemas
+#   - Max 1 concurrent job run (well within Free Edition's 5-task concurrency limit)
+
+bundle:
+  name: ais_vessel_traffic_pipeline
+
+include:
+  - resources/*.yml
+
+sync:
+  exclude:
+    # Prevent duplicate dashboards when Git folder dashboard sync is enabled
+    - dashboards/*.lvdash.json
+    - data/**
+    - warehouse/**
+    - local_output/**
+    - docs/**
+
+artifacts:
+  ais_wheel:
+    type: whl
+    build: python -m build --wheel
+    path: .
+
+variables:
+  catalog:
+    description: Unity Catalog catalog name (Free Edition default is 'workspace')
+    default: workspace
+  schema:
+    description: Unity Catalog schema name (separate per target)
+    default: ais_dev
+  volume_name:
+    description: Unity Catalog volume holding uploaded NOAA AIS CSV files
+    default: raw_ais
+  warehouse_id:
+    description: SQL Warehouse ID for the AI/BI dashboard (Free Edition provides one 2X-Small serverless warehouse)
+    default: "REPLACE_WITH_YOUR_SQL_WAREHOUSE_ID"
+  alert_email:
+    description: Email address alerted when the scheduled job fails
+    default: "alerts@example.com"
+  schedule_pause_status:
+    description: PAUSED in dev, UNPAUSED in prod
+    default: PAUSED
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      catalog: workspace
+      schema: ais_dev
+      volume_name: raw_ais
+      schedule_pause_status: PAUSED
+
+  prod:
+    mode: production
+    variables:
+      catalog: workspace
+      schema: ais_prod
+      volume_name: raw_ais
+      schedule_pause_status: UNPAUSED
