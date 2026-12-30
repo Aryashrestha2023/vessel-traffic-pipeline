@@ -47,11 +47,21 @@ flowchart LR
 
 ## Operations & Gold Dashboard
 
+### On Databricks
+
+The AI/BI dashboard in the `dev` target on Databricks Free Edition, after the initial load and a rerun on the same files:
+
+![Databricks AI/BI dashboard after two runs](docs/images/databricks-dashboard.png)
+
+**1.5M** rows processed and **708** rejected rows are totals over the two runs. Each run read the same 750,000 rows and rejected the same 354.
+
+### Local
+
 Rendered directly from the local Delta tables after three live runs (initial real-data load, idempotent rerun on the same files, and a broken CSV failure):
 
 ![Local AIS Operations & Gold Dashboard](docs/images/local-dashboard.png)
 
-A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_operations.lvdash.json` and parameterized by `dataset_catalog` and `dataset_schema` in `resources/ais_dashboard.yml` so one definition serves both `dev` (`workspace.ais_dev`) and `prod` (`workspace.ais_prod`). It has been deployed and renders in `dev`; `prod` has not been deployed yet.
+The Databricks dashboard is defined in `dashboards/ais_operations.lvdash.json`. `resources/ais_dashboard.yml` sets its catalog and schema, so one definition serves both `dev` (`workspace.ais_dev`) and `prod` (`workspace.ais_prod`, not deployed yet).
 
 ---
 
@@ -165,10 +175,10 @@ Except for the Databricks runs below, measured locally on **Linux x86_64 (8 vCPU
 
 The same three files, uploaded to the `raw_ais` volume and processed by the serverless job:
 
-| Run | Rows In | Clean | Duplicate | Rejected | Run Time |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 1 (Initial load) | 750,000 | 749,570 | 76 | 354 | 50.65s |
-| 2 (Idempotent rerun) | 750,000 | 0 | 749,646 | 354 | 30.63s |
+| Run | Status | Rows In | Clean | Duplicate | Rejected | Run Time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 (Initial load) | `SUCCESS` | 750,000 | 749,570 | 76 | 354 | 50.65s |
+| 2 (Idempotent rerun) | `SUCCESS` | 750,000 | 0 | 749,646 | 354 | 30.63s |
 
 Row counts match the local runs exactly.
 
@@ -185,46 +195,123 @@ Query: Summarize vessel traffic within 50 nautical miles of the Port of New York
 
 ---
 
-## Deploying to Databricks Free Edition & Azure DevOps
+## Run It on Databricks Free Edition (Windows PowerShell)
 
-On Windows PowerShell, put each `databricks` command on one line (PowerShell doesn't accept `\` line endings) and activate the venv with `.venv\Scripts\Activate.ps1` before deploying. The deploy builds the wheel with `python -m build`, so run `pip install build` in the venv first.
+These are the steps used for the Databricks runs above. Replace everything in `<...>` with your own values. Keep each `databricks` command on one line, because PowerShell doesn't accept `\` line endings. You don't need Java, because Spark runs on Databricks.
 
 > **Verification scope**
 > - **Run on Databricks Free Edition (`dev` target only)**: bundle deploy, upload of the 3 CSVs, the serverless job (initial load and rerun), and the AI/BI dashboard.
 > - **Run locally only**: the broken-file failure run, the query benchmark, the HTML dashboard, and the test suite.
 > - **Not run yet**: the `prod` target, `azure-pipelines.yml` in Azure DevOps, and a failed job run on Databricks, so its retries and failure emails are configured but untested.
 
-1. **Download AIS data locally** (Databricks Free Edition restricts outbound internet access):
-   ```bash
-   python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 250000
-   ```
-2. **Sign in with the Databricks CLI** through your browser (no access token needed):
-   ```bash
-   databricks auth login --host https://<your-workspace>.cloud.databricks.com --profile DEFAULT
-   ```
-   If `DATABRICKS_HOST` or `DATABRICKS_TOKEN` is set in your terminal, clear it first, because it overrides this login.
-3. **Validate and deploy the dev bundle** (creates `workspace.ais_dev`, volume `raw_ais`, serverless job, and AI/BI dashboard):
-   ```bash
-   databricks bundle validate -t dev \
-     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
-     --var="alert_email=<YOUR_EMAIL>"
+### 1. Install the tools
 
-   databricks bundle deploy -t dev \
-     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
-     --var="alert_email=<YOUR_EMAIL>"
-   ```
-4. **Upload your local CSVs to the Unity Catalog Volume**:
-   ```bash
-   databricks fs cp --recursive data/raw dbfs:/Volumes/workspace/ais_dev/raw_ais
-   ```
-   *(Or upload directly in the Databricks UI under Catalog -> `workspace` -> `ais_dev` -> Volumes -> `raw_ais`.)*
-5. **Run the serverless job**:
-   ```bash
-   databricks bundle run ais_medallion_job -t dev \
-     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
-     --var="alert_email=<YOUR_EMAIL>"
-   ```
-6. **Azure DevOps CI/CD**: Create variable group `databricks-ais-pipeline` (`DATABRICKS_HOST`, secret `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `ALERT_EMAIL`), create an Environment named `prod` with a manual approval check, and point an Azure Pipeline at `azure-pipelines.yml`.
+You need a free [Databricks Free Edition](https://www.databricks.com/learn/free-edition) account, Git, Python 3.12 and the Databricks CLI:
+
+```powershell
+winget install --id Git.Git -e
+winget install --id Python.Python.3.12 -e
+winget install --id Databricks.DatabricksCLI -e
+```
+
+Open a **new** PowerShell window so it finds the new commands, then check them:
+
+```powershell
+git --version
+py -3.12 --version
+databricks --version
+```
+
+### 2. Clone the repository and create a virtual environment
+
+```powershell
+git clone https://github.com/Aryashrestha2023/vessel-traffic-pipeline.git
+cd vessel-traffic-pipeline
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt build
+pip install --no-deps -e .
+```
+
+If PowerShell says "running scripts is disabled on this system", run `Set-ExecutionPolicy -Scope Process Bypass` and activate again. Keep the environment active for the next steps, because the deploy uses it to build the Python wheel.
+
+### 3. Download the NOAA data
+
+Free Edition restricts outbound internet access, so download on your own computer:
+
+```powershell
+python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 250000
+```
+
+**Expect:** three CSV files in `data\raw`, 750,000 rows in total (about 73 MB).
+
+### 4. Get your workspace URL and warehouse ID
+
+1. Sign in to your Free Edition workspace and copy its URL from the address bar, up to `.com`.
+2. Click **SQL Warehouses** in the left sidebar, then **Serverless Starter Warehouse**.
+3. Copy the ID from the **Connection details** tab or the page URL (`/sql/warehouses/<WAREHOUSE_ID>`).
+
+### 5. Sign in with the Databricks CLI
+
+```powershell
+databricks auth login --host https://<your-workspace>.cloud.databricks.com --profile DEFAULT
+```
+
+**Expect:** your browser opens to approve the login. The CLI saves it as the `DEFAULT` profile, so the later commands need no token.
+
+### 6. Validate and deploy
+
+```powershell
+databricks bundle validate -t dev --var="warehouse_id=<WAREHOUSE_ID>" --var="alert_email=<YOUR_EMAIL>"
+databricks bundle deploy -t dev --var="warehouse_id=<WAREHOUSE_ID>" --var="alert_email=<YOUR_EMAIL>"
+```
+
+**Expect:** the deploy builds the wheel and creates the `workspace.ais_dev` schema, the `raw_ais` volume, the serverless job and the dashboard. The dashboard has no data until the job has run.
+
+### 7. Upload the data
+
+```powershell
+databricks fs cp --recursive data/raw dbfs:/Volumes/workspace/ais_dev/raw_ais
+```
+
+**Expect:** the three CSV files appear under **Catalog** > `workspace` > `ais_dev` > **Volumes** > `raw_ais`.
+
+### 8. Run the job
+
+```powershell
+databricks bundle run ais_medallion_job -t dev --var="warehouse_id=<WAREHOUSE_ID>" --var="alert_email=<YOUR_EMAIL>"
+```
+
+**Expect:** the run ends in `SUCCESS`. The measured run took 50.65 seconds and split the 750,000 rows into 749,570 clean, 76 duplicate and 354 rejected.
+
+### 9. Run it again
+
+Run the same command from step 8 a second time.
+
+**Expect:** `SUCCESS` again with **0 clean rows added**. The measured rerun took 30.63 seconds and counted 749,646 duplicates and the same 354 rejected rows.
+
+### 10. Open the dashboard
+
+In the workspace, click **Dashboards** in the left sidebar and open **`[dev <your-name>] [dev] AIS Vessel Traffic & Pipeline Health`**. If it was already open, click **Refresh**.
+
+**Expect:** the [dashboard shown above](#on-databricks), with both runs in the run log.
+
+### Problems you may hit
+
+- **`does not have required scopes: workspace`**: the CLI is using an access token with limited scopes. Clear any saved token variables, then sign in through the browser as in step 5:
+
+```powershell
+Remove-Item Env:DATABRICKS_HOST, Env:DATABRICKS_TOKEN -ErrorAction SilentlyContinue
+```
+
+- **"Published dashboard has been republished"**: this appears when you redeploy while the dashboard is open. Reload the browser page.
+- **`No module named build`**: the virtual environment isn't active. Run `.venv\Scripts\Activate.ps1` and deploy again.
+
+---
+
+## Azure DevOps CI/CD (Not Run Yet)
+
+Create the variable group `databricks-ais-pipeline` (`DATABRICKS_HOST`, secret `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `ALERT_EMAIL`), create an Environment named `prod` with a manual approval check, and point an Azure Pipeline at `azure-pipelines.yml`.
 
 ---
 
