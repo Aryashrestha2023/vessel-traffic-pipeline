@@ -1,6 +1,6 @@
 # NOAA AIS Vessel Traffic Pipeline (PySpark + Delta Lake + Databricks)
 
-An end-to-end **Medallion Architecture** data pipeline built on **PySpark** and **Delta Lake** that ingests real U.S. Coast Guard / NOAA MarineCadastre Automatic Identification System (AIS) vessel position broadcasts, validates and deduplicates records idempotently, quarantines bad rows with explicit reasons, builds analytics-ready Gold summaries, logs every run (including failures) for observability, and deploys to **Databricks Free Edition** via **Databricks Asset Bundles** and **Azure DevOps**.
+An end-to-end **Medallion Architecture** data pipeline built on **PySpark** and **Delta Lake** that ingests real U.S. Coast Guard / NOAA MarineCadastre Automatic Identification System (AIS) vessel position broadcasts, validates and deduplicates records idempotently, quarantines bad rows with explicit reasons, builds analytics-ready Gold summaries, logs every run (including failures) for observability, and deploys to **Databricks Free Edition** with a **Databricks Asset Bundle**. An **Azure DevOps** CI/CD pipeline is included but has not been run yet.
 
 The exact same transformation code (`src/ais_pipeline/transforms.py`) runs both locally (Apache Spark + Delta Lake) and on Databricks Serverless with Unity Catalog. Local runs cache DataFrames; Databricks runs don't, because serverless environment versions below 5 reject `df.cache()`.
 
@@ -51,7 +51,7 @@ Rendered directly from the local Delta tables after three live runs (initial rea
 
 ![Local AIS Operations & Gold Dashboard](docs/images/local-dashboard.png)
 
-A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_operations.lvdash.json` and parameterized by `dataset_catalog` and `dataset_schema` in `resources/ais_dashboard.yml` so the same dashboard works across `dev` (`workspace.ais_dev`) and `prod` (`workspace.ais_prod`).
+A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_operations.lvdash.json` and parameterized by `dataset_catalog` and `dataset_schema` in `resources/ais_dashboard.yml` so one definition serves both `dev` (`workspace.ais_dev`) and `prod` (`workspace.ais_prod`). It has been deployed and renders in `dev`; `prod` has not been deployed yet.
 
 ---
 
@@ -145,9 +145,9 @@ pytest -v
 
 ---
 
-## Measured Results (Local Environment)
+## Measured Results
 
-Measured on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lake 4.0.0** on **OpenJDK 21** against **750,000 real NOAA MarineCadastre 2026 AIS rows** (`2026-01-01` through `2026-01-03`, 250,000 rows/day):
+Except for the Databricks runs below, measured locally on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lake 4.0.0** on **OpenJDK 21** against **750,000 real NOAA MarineCadastre 2026 AIS rows** (`2026-01-01` through `2026-01-03`, 250,000 rows/day):
 
 ### Pipeline Runs & Reconciliation
 
@@ -160,6 +160,17 @@ Measured on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lak
 - Every successful run reconciled exactly (`rows_clean + rows_duplicate + rows_rejected == rows_in`).
 - All 354 rejected rows in the real NOAA dataset were real invalid/non-ship MMSIs (e.g. placeholder `123456789` "TURN TWO", buoy `941218891` "SCANDIA BUOY 1", prefix-8 `868233290` "VALKYRIE" outside ITU-R M.585 ship station MID range `201..775`).
 - All 16 automated pytest cases pass (`pytest -v`).
+
+### Databricks Free Edition Runs (`dev`)
+
+The same three files, uploaded to the `raw_ais` volume and processed by the serverless job:
+
+| Run | Rows In | Clean | Duplicate | Rejected | Run Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 (Initial load) | 750,000 | 749,570 | 76 | 354 | 50.65s |
+| 2 (Idempotent rerun) | 750,000 | 0 | 749,646 | 354 | 30.63s |
+
+Row counts match the local runs exactly.
 
 ### Query Optimization Benchmark (`scripts/benchmark_optimization.py`)
 
@@ -178,7 +189,10 @@ Query: Summarize vessel traffic within 50 nautical miles of the Port of New York
 
 On Windows PowerShell, put each `databricks` command on one line (PowerShell doesn't accept `\` line endings) and activate the venv with `.venv\Scripts\Activate.ps1` before deploying. The deploy builds the wheel with `python -m build`, so run `pip install build` in the venv first.
 
-> **Important note on verification scope**: All Python transformations, Delta Lake tables, idempotency checks, failure logging, benchmark timings, local dashboard rendering, and Python wheel packaging were executed and verified locally. Live deployment to a **Databricks Free Edition** workspace and execution of **`azure-pipelines.yml` in Azure DevOps** have **not** been run against live cloud accounts yet and require your own workspace credentials.
+> **Verification scope**
+> - **Run on Databricks Free Edition (`dev` target only)**: bundle deploy, upload of the 3 CSVs, the serverless job (initial load and rerun), and the AI/BI dashboard.
+> - **Run locally only**: the broken-file failure run, the query benchmark, the HTML dashboard, and the test suite.
+> - **Not run yet**: the `prod` target, `azure-pipelines.yml` in Azure DevOps, and a failed job run on Databricks, so its retries and failure emails are configured but untested.
 
 1. **Download AIS data locally** (Databricks Free Edition restricts outbound internet access):
    ```bash
