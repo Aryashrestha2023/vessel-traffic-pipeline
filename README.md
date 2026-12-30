@@ -1,1 +1,212 @@
-# vessel-traffic-pipeline
+# NOAA AIS Vessel Traffic Pipeline (PySpark + Delta Lake + Databricks)
+
+An end-to-end **Medallion Architecture** data pipeline built on **PySpark** and **Delta Lake** that ingests real U.S. Coast Guard / NOAA MarineCadastre Automatic Identification System (AIS) vessel position broadcasts, validates and deduplicates records idempotently, quarantines bad rows with explicit reasons, builds analytics-ready Gold summaries, logs every run (including failures) for observability, and deploys to **Databricks Free Edition** via **Databricks Asset Bundles** and **Azure DevOps**.
+
+The exact same transformation code (`src/ais_pipeline/transforms.py`) runs both locally (Apache Spark + Delta Lake) and on Databricks Serverless with Unity Catalog.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    NOAA["NOAA MarineCadastre<br/>Daily AIS (.csv.zst)"]
+    DL["scripts/download_ais.py<br/>Local Download (--sample / --full)"]
+    LAND["Local data/raw/*.csv<br/>or UC Volume /Volumes/workspace/ais_&lt;env&gt;/raw_ais"]
+
+    BRONZE[("Bronze: ais_bronze<br/>Raw strings + load metadata<br/>(atomic replaceWhere)")]
+    SILVER[("Silver: ais_silver<br/>Explicit schema, deduplicated<br/>Partitioned by event_date<br/>(Delta MERGE)")]
+    REJECT[("Quarantine: ais_rejected<br/>Bad MMSI / coords / timestamp / speed<br/>+ rejection_reason")]
+
+    G1[("gold_ships_per_day")]
+    G2[("gold_avg_speed_by_vessel_type")]
+    G3[("gold_hourly_traffic")]
+    G4[("gold_regional_activity")]
+
+    RUNLOG[("Audit: pipeline_run_log<br/>Rows in/clean/dup/rejected,<br/>run time, data delay, status, error")]
+    DASH["Operations &amp; Gold Dashboard<br/>Databricks AI/BI (.lvdash.json)<br/>or Local HTML Dashboard"]
+
+    NOAA --> DL --> LAND --> BRONZE
+    BRONZE --> SILVER
+    BRONZE --> REJECT
+    SILVER --> G1
+    SILVER --> G2
+    SILVER --> G3
+    SILVER --> G4
+    BRONZE -.-> RUNLOG
+    SILVER -.-> RUNLOG
+    REJECT -.-> RUNLOG
+    G1 --> DASH
+    G2 --> DASH
+    G4 --> DASH
+    REJECT --> DASH
+    RUNLOG --> DASH
+```
+
+---
+
+## Operations & Gold Dashboard
+
+Rendered directly from the local Delta tables after three live runs (initial real-data load, idempotent rerun on the same files, and a broken CSV failure):
+
+![Local AIS Operations & Gold Dashboard](docs/images/local-dashboard.png)
+
+A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_operations.lvdash.json` and parameterized by `dataset_catalog` and `dataset_schema` in `resources/ais_dashboard.yml` so the same dashboard works across `dev` (`workspace.ais_dev`) and `prod` (`workspace.ais_prod`).
+
+---
+
+## Key Features
+
+- **Real Public Maritime Data**: Streams daily U.S. coastal AIS broadcast files directly from NOAA/BOEM MarineCadastre (`https://noaaocm.blob.core.windows.net/ais/csv2/csv{year}/ais-{YYYY-MM-DD}.csv.zst`, CC0 public domain). Supports both a fast real `--sample` mode (streams only the first N rows per day without downloading ~230 MB per day) and `--full` mode. Normalizes both current snake_case (`csv2`) and legacy pre-2025 PascalCase NOAA headers.
+- **Idempotent Medallion Layers**:
+  - **Bronze (`ais_bronze`)**: Preserves all 17 raw columns as strings plus `_source_file`, `_source_row_num`, `_ingested_at`, and `_run_id`. Uses atomic Delta `replaceWhere` on `_source_file` so reruns never duplicate raw rows.
+  - **Silver (`ais_silver`)**: Enforces explicit types, maps USCG/ITU AIS vessel type codes to readable `vessel_category` labels, partitions by `event_date`, deduplicates within-batch on `(mmsi, base_date_time)`, and uses Delta `MERGE` (`WHEN NOT MATCHED THEN INSERT *`) so rerunning the same file adds **0** duplicate rows.
+  - **Quarantine (`ais_rejected`)**: Isolates rows failing validation with explicit, semicolon-joined `rejection_reason` values:
+    - `missing_or_invalid_mmsi` (blank, non-9-digit, ITU-R M.585 MID outside `201..775`, or repeated placeholder)
+    - `invalid_timestamp` (unparseable, before `2009-01-01`, or > 1 day in the future)
+    - `invalid_coordinates` (missing, outside `[-90, 90]` / `[-180, 180]`, or `(0.0, 0.0)` Null Island)
+    - `invalid_speed` (non-empty `sog` that is unparseable, `< 0`, or `>= 102.2` knots AIS sentinel)
+  - **Gold Summaries**: `gold_ships_per_day`, `gold_avg_speed_by_vessel_type`, `gold_hourly_traffic`, and `gold_regional_activity`.
+- **SRE-Grade Run Observability (`pipeline_run_log`)**:
+  - Appends one structured row per run on both `SUCCESS` and `FAILED` runs: `rows_in`, `rows_clean`, `rows_duplicate`, `rows_rejected`, `run_duration_sec`, `data_delay_hours`, `status`, and `error_message`.
+  - Enforces strict row reconciliation on every successful run: `rows_in == rows_clean + rows_duplicate + rows_rejected`.
+- **Databricks Free Edition Asset Bundle + Azure DevOps CI/CD**:
+  - Serverless-only job definition (`environments` + `environment_key`, no custom clusters), max 1 concurrent run (within Free Edition's 5-task limit), daily cron schedule (`PAUSED` in `dev`, `UNPAUSED` in `prod`), 2 retries with 60s backoff, and failure email alerts.
+  - Separate Unity Catalog schemas (`workspace.ais_dev` and `workspace.ais_prod`) and managed volumes (`raw_ais`) within Free Edition's single workspace/metastore.
+  - 3-stage `azure-pipelines.yml`: `Test` (pytest + wheel build) -> `ValidateAndDeployDev` -> `DeployProd` (manual approval environment).
+
+---
+
+## Project Layout
+
+```text
+├── databricks.yml                      # Databricks Asset Bundle (dev & prod targets)
+├── azure-pipelines.yml                 # Azure DevOps CI/CD pipeline
+├── pyproject.toml                      # Package metadata & `ais-pipeline` wheel entry point
+├── requirements.txt                    # Local Spark + Delta + test dependencies
+├── resources/
+│   ├── ais_unity_catalog.yml           # Unity Catalog schema & landing volume per target
+│   ├── ais_pipeline_job.yml            # Scheduled serverless Databricks job with retries & alerts
+│   └── ais_dashboard.yml               # Databricks AI/BI dashboard resource
+├── dashboards/
+│   └── ais_operations.lvdash.json      # Databricks AI/BI dashboard definition
+├── scripts/
+│   ├── download_ais.py                 # Real NOAA MarineCadastre AIS downloader (--sample / --full)
+│   └── benchmark_optimization.py       # Before vs After Spark/Delta query optimization benchmark
+├── src/ais_pipeline/
+│   ├── config.py                       # Storage backend config (local paths vs Unity Catalog)
+│   ├── spark_session.py                # Shared SparkSession factory (local Delta / Databricks)
+│   ├── schemas.py                      # Explicit Bronze/Silver/Rejected/Run-Log schemas
+│   ├── transforms.py                   # Pure PySpark medallion transformations
+│   ├── io_delta.py                     # Idempotent Delta Lake writers (replaceWhere / MERGE)
+│   ├── pipeline.py                     # Orchestrator + run-log auditing + reconciliation check
+│   ├── cli.py                          # CLI & Databricks wheel task entry point
+│   └── local_dashboard.py              # Self-contained local HTML dashboard generator
+└── tests/
+    ├── conftest.py                     # Local Spark + Delta pytest fixture
+    ├── test_cleaning.py                # Unit tests for cleaning, quarantine, legacy headers, dedup
+    ├── test_pipeline.py                # End-to-end tests for reconciliation, reruns, failure logging
+    └── test_bundle_config.py           # Static checks for DAB Free Edition rules, dashboard & ADO YAML
+```
+
+---
+
+## Local Quickstart
+
+Prerequisites: **Python 3.10+**, **Java 17 or 21** (OpenJDK 21 tested).
+
+```bash
+# 1. Create a virtual environment and install dependencies
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pip install --no-deps -e .
+
+# 2. Download 3 days of real NOAA 2026 AIS sample data (750,000 rows, ~73 MB total)
+python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 250000
+
+# 3. Run the medallion pipeline locally
+ais-pipeline --mode local --input-path data/raw --warehouse-dir warehouse --show-summary
+
+# 4. Re-run on the exact same files to verify idempotency (adds 0 new silver rows)
+ais-pipeline --mode local --input-path data/raw --warehouse-dir warehouse --show-summary
+
+# 5. Generate and serve the local dashboard
+python -m ais_pipeline.local_dashboard --warehouse-dir warehouse --output local_output/dashboard.html --serve
+
+# 6. Run the query optimization benchmark
+python scripts/benchmark_optimization.py --warehouse-dir warehouse --runs 7
+
+# 7. Run the test suite
+pytest -v
+```
+
+---
+
+## Measured Results (Local Environment)
+
+Measured on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lake 4.0.0** on **OpenJDK 21** against **750,000 real NOAA MarineCadastre 2026 AIS rows** (`2026-01-01` through `2026-01-03`, 250,000 rows/day):
+
+### Pipeline Runs & Reconciliation
+
+| Run | Input | Status | Rows In | Clean | Duplicate | Rejected | Run Time | `ais_silver` Total |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 (Initial load) | `data/raw` (3 real NOAA CSVs) | `SUCCESS` | 750,000 | 749,570 | 76 | 354 | 33.73s | 749,570 |
+| 2 (Idempotent rerun) | `data/raw` (same 3 files) | `SUCCESS` | 750,000 | 0 | 749,646 | 354 | 40.47s | 749,570 (+0) |
+| 3 (Broken CSV) | `broken_ais.csv` (bad headers) | `FAILED` | 0 | 0 | 0 | 0 | 2.09s | 749,570 (unchanged) |
+
+- Every successful run reconciled exactly (`rows_clean + rows_duplicate + rows_rejected == rows_in`).
+- All 354 rejected rows in the real NOAA dataset were real invalid/non-ship MMSIs (e.g. placeholder `123456789` "TURN TWO", buoy `941218891` "SCANDIA BUOY 1", prefix-8 `868233290` "VALKYRIE" outside ITU-R M.585 ship station MID range `201..775`).
+- All 10 automated pytest cases pass (`pytest -v`).
+
+### Query Optimization Benchmark (`scripts/benchmark_optimization.py`)
+
+Query: Summarize vessel traffic within 50 nautical miles of the Port of New York / New Jersey (`40.6681 N, 74.0451 W`), joining `ais_silver` (749,570 rows) with `vessel_dim` (15,654 distinct vessels) on `mmsi`.
+
+| Variant | Execution Plan | Median Latency (7 runs) | Range |
+| --- | --- | ---: | --- |
+| **Before** | `SortMergeJoin` on full table + Python UDF (`BatchEvalPython`) | **0.774s** | 0.743s – 0.910s |
+| **After** | Native Spark SQL Haversine + filter before join + `BroadcastHashJoin` | **0.547s** | 0.515s – 0.753s |
+
+- **Result**: **1.42x faster** (**29.3%** median latency reduction) with an **exact row-for-row output match** across all 12 vessel categories.
+
+---
+
+## Deploying to Databricks Free Edition & Azure DevOps
+
+> **Important note on verification scope**: All Python transformations, Delta Lake tables, idempotency checks, failure logging, benchmark timings, local dashboard rendering, and Python wheel packaging were executed and verified locally. Live deployment to a **Databricks Free Edition** workspace and execution of **`azure-pipelines.yml` in Azure DevOps** have **not** been run against live cloud accounts yet and require your own workspace credentials.
+
+1. **Download AIS data locally** (Databricks Free Edition restricts outbound internet access):
+   ```bash
+   python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 100000
+   ```
+2. **Authenticate the Databricks CLI** with your Free Edition workspace URL and a Personal Access Token (PAT):
+   ```bash
+   databricks auth login --host https://<your-workspace>.cloud.databricks.com
+   ```
+3. **Validate and deploy the dev bundle** (creates `workspace.ais_dev`, volume `raw_ais`, serverless job, and AI/BI dashboard):
+   ```bash
+   databricks bundle validate -t dev \
+     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
+     --var="alert_email=<YOUR_EMAIL>"
+
+   databricks bundle deploy -t dev \
+     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
+     --var="alert_email=<YOUR_EMAIL>"
+   ```
+4. **Upload your local CSVs to the Unity Catalog Volume**:
+   ```bash
+   databricks fs cp --recursive data/raw dbfs:/Volumes/workspace/ais_dev/raw_ais
+   ```
+   *(Or upload directly in the Databricks UI under Catalog -> `workspace` -> `ais_dev` -> Volumes -> `raw_ais`.)*
+5. **Run the serverless job**:
+   ```bash
+   databricks bundle run ais_medallion_job -t dev
+   ```
+6. **Azure DevOps CI/CD**: Create variable group `databricks-ais-pipeline` (`DATABRICKS_HOST`, secret `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `ALERT_EMAIL`), create an Environment named `prod` with a manual approval check, and point an Azure Pipeline at `azure-pipelines.yml`.
+
+---
+
+## Data Attribution
+
+AIS vessel broadcast data is sourced from the **NOAA / BOEM MarineCadastre** project ([marinecadastre.gov/ais](https://marinecadastre.gov/ais)), originating from the U.S. Coast Guard Nationwide Automatic Identification System (NAIS), licensed under CC0 1.0 Universal (public domain).
