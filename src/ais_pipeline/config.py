@@ -37,6 +37,11 @@ class PipelineConfig:
         return f"{self.catalog}.{self.schema}.{table_name}"
 
     @property
+    def use_cache(self) -> bool:
+        """Cache only locally: serverless environment versions below 5 reject `df.cache()`."""
+        return self.mode == "local"
+
+    @property
     def namespace(self) -> str:
         if self.mode == "local":
             return str(Path(self.warehouse_dir).resolve())

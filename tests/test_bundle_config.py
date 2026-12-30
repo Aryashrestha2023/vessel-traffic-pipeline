@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import tomllib
 from pathlib import Path
@@ -34,13 +35,42 @@ def test_databricks_bundle_free_edition_compatibility() -> None:
     assert task["environment_key"] == "ais_serverless_env"
     assert task["max_retries"] >= 1
 
-    # Verify wheel filename matches pyproject.toml package name & version
-    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    pkg_norm = pyproject["project"]["name"].replace("-", "_")
-    version = pyproject["project"]["version"]
-    expected_whl = f"{pkg_norm}-{version}-py3-none-any.whl"
+    # A local path lets the CLI upload the wheel it just built and fill in the workspace path
     deps = job["environments"][0]["spec"]["dependencies"]
-    assert any(expected_whl in d for d in deps), f"Expected {expected_whl} in {deps}"
+    assert deps == ["../dist/*.whl"]
+
+
+def test_job_entry_point_exists_in_wheel_metadata() -> None:
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    job = yaml.safe_load(
+        (REPO_ROOT / "resources/ais_pipeline_job.yml").read_text(encoding="utf-8")
+    )["resources"]["jobs"]["ais_medallion_job"]
+    wheel_task = job["tasks"][0]["python_wheel_task"]
+
+    assert wheel_task["package_name"] == project["name"].replace("-", "_")
+    assert wheel_task["entry_point"] in project["scripts"]
+    module_name, function_name = project["scripts"][wheel_task["entry_point"]].split(":")
+    assert callable(getattr(importlib.import_module(module_name), function_name))
+
+
+def test_deployed_schema_matches_schema_used_by_job_and_dashboard() -> None:
+    bundle = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
+    schema = yaml.safe_load(
+        (REPO_ROOT / "resources/ais_unity_catalog.yml").read_text(encoding="utf-8")
+    )["resources"]["schemas"]["ais_schema"]
+    assert schema["name"] == "${var.schema}"
+
+    # `mode: development` would otherwise deploy dev_<user>_ais_dev
+    assert bundle["targets"]["dev"]["mode"] == "development"
+    assert bundle["experimental"]["skip_name_prefix_for_schema"] is True
+
+
+def test_prod_target_sets_root_path() -> None:
+    bundle = yaml.safe_load((REPO_ROOT / "databricks.yml").read_text(encoding="utf-8"))
+    prod = bundle["targets"]["prod"]
+    assert prod["mode"] == "production"
+    assert prod["workspace"]["root_path"].startswith("/Workspace/Users/")
+    assert "${bundle.target}" in prod["workspace"]["root_path"]
 
 
 def test_dashboard_lvdash_json_structure() -> None:

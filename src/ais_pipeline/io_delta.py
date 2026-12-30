@@ -17,6 +17,15 @@ def _sql_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def cache_if_supported(df: DataFrame, config: PipelineConfig) -> DataFrame:
+    return df.cache() if config.use_cache else df
+
+
+def release_cache(df: DataFrame, config: PipelineConfig) -> None:
+    if config.use_cache:
+        df.unpersist()
+
+
 def ensure_namespace(spark: SparkSession, config: PipelineConfig) -> None:
     """Ensure the local warehouse directory or Unity Catalog schema exists."""
     if config.mode == "local":
@@ -111,7 +120,7 @@ def merge_silver(
 
     Returns (rows_clean_inserted, rows_already_in_silver).
     """
-    deduped_cached = deduped_df.cache()
+    deduped_cached = cache_if_supported(deduped_df, config)
     try:
         total_deduped = deduped_cached.count()
         if not table_exists(spark, config, "ais_silver"):
@@ -146,7 +155,7 @@ def merge_silver(
         )
         return rows_clean, already_existing
     finally:
-        deduped_cached.unpersist()
+        release_cache(deduped_cached, config)
 
 
 def overwrite_gold(

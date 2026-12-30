@@ -29,8 +29,9 @@ resources:
           retry_on_timeout: true
           timeout_seconds: 1800
           python_wheel_task:
-            package_name: ais_pipeline
-            entry_point: main
+            # Distribution name and [project.scripts] name from pyproject.toml
+            package_name: ais_vessel_traffic_pipeline
+            entry_point: ais-pipeline-job
             parameters:
               - "--mode"
               - "unity_catalog"
@@ -48,4 +49,4 @@ resources:
             environment_version: "2"
             dependencies:
               # Bump pyproject.toml version on new releases so serverless refreshes its cached environment
-              - "/Workspace${workspace.root_path}/artifacts/.internal/ais_vessel_traffic_pipeline-0.1.0-py3-none-any.whl"
+              - ../dist/*.whl

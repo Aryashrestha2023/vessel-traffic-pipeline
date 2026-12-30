@@ -2,7 +2,7 @@
 
 An end-to-end **Medallion Architecture** data pipeline built on **PySpark** and **Delta Lake** that ingests real U.S. Coast Guard / NOAA MarineCadastre Automatic Identification System (AIS) vessel position broadcasts, validates and deduplicates records idempotently, quarantines bad rows with explicit reasons, builds analytics-ready Gold summaries, logs every run (including failures) for observability, and deploys to **Databricks Free Edition** via **Databricks Asset Bundles** and **Azure DevOps**.
 
-The exact same transformation code (`src/ais_pipeline/transforms.py`) runs both locally (Apache Spark + Delta Lake) and on Databricks Serverless with Unity Catalog.
+The exact same transformation code (`src/ais_pipeline/transforms.py`) runs both locally (Apache Spark + Delta Lake) and on Databricks Serverless with Unity Catalog. Local runs cache DataFrames; Databricks runs don't, because serverless environment versions below 5 reject `df.cache()`.
 
 ---
 
@@ -82,7 +82,7 @@ A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_
 ```text
 ├── databricks.yml                      # Databricks Asset Bundle (dev & prod targets)
 ├── azure-pipelines.yml                 # Azure DevOps CI/CD pipeline
-├── pyproject.toml                      # Package metadata & `ais-pipeline` wheel entry point
+├── pyproject.toml                      # Package metadata & wheel entry points (CLI and Databricks job)
 ├── requirements.txt                    # Local Spark + Delta + test dependencies
 ├── resources/
 │   ├── ais_unity_catalog.yml           # Unity Catalog schema & landing volume per target
@@ -114,6 +114,8 @@ A matching Databricks AI/BI dashboard definition is included in `dashboards/ais_
 ## Local Quickstart
 
 Prerequisites: **Python 3.10+**, **Java 17 or 21** (OpenJDK 21 tested).
+
+On Windows, the local Spark steps (`ais-pipeline --mode local`, the dashboard, the benchmark and `pytest`) don't work with a plain install: Spark needs `HADOOP_HOME` with `winutils.exe`, and PySpark 4.0.1 workers crash on Python 3.12. Run them in WSL, Linux or macOS. Downloading data and deploying to Databricks work on Windows without this.
 
 ```bash
 # 1. Create a virtual environment and install dependencies
@@ -157,7 +159,7 @@ Measured on **Linux x86_64 (8 vCPUs)** running **PySpark 4.0.1** and **Delta Lak
 
 - Every successful run reconciled exactly (`rows_clean + rows_duplicate + rows_rejected == rows_in`).
 - All 354 rejected rows in the real NOAA dataset were real invalid/non-ship MMSIs (e.g. placeholder `123456789` "TURN TWO", buoy `941218891` "SCANDIA BUOY 1", prefix-8 `868233290` "VALKYRIE" outside ITU-R M.585 ship station MID range `201..775`).
-- All 10 automated pytest cases pass (`pytest -v`).
+- All 15 automated pytest cases pass (`pytest -v`).
 
 ### Query Optimization Benchmark (`scripts/benchmark_optimization.py`)
 
@@ -174,11 +176,13 @@ Query: Summarize vessel traffic within 50 nautical miles of the Port of New York
 
 ## Deploying to Databricks Free Edition & Azure DevOps
 
+On Windows PowerShell, put each `databricks` command on one line (PowerShell doesn't accept `\` line endings) and activate the venv with `.venv\Scripts\Activate.ps1` before deploying. The deploy builds the wheel with `python -m build`, so run `pip install build` in the venv first.
+
 > **Important note on verification scope**: All Python transformations, Delta Lake tables, idempotency checks, failure logging, benchmark timings, local dashboard rendering, and Python wheel packaging were executed and verified locally. Live deployment to a **Databricks Free Edition** workspace and execution of **`azure-pipelines.yml` in Azure DevOps** have **not** been run against live cloud accounts yet and require your own workspace credentials.
 
 1. **Download AIS data locally** (Databricks Free Edition restricts outbound internet access):
    ```bash
-   python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 100000
+   python scripts/download_ais.py --sample --start-date 2026-01-01 --days 3 --max-rows-per-day 250000
    ```
 2. **Authenticate the Databricks CLI** with your Free Edition workspace URL and a Personal Access Token (PAT):
    ```bash
@@ -201,7 +205,9 @@ Query: Summarize vessel traffic within 50 nautical miles of the Port of New York
    *(Or upload directly in the Databricks UI under Catalog -> `workspace` -> `ais_dev` -> Volumes -> `raw_ais`.)*
 5. **Run the serverless job**:
    ```bash
-   databricks bundle run ais_medallion_job -t dev
+   databricks bundle run ais_medallion_job -t dev \
+     --var="warehouse_id=<YOUR_SQL_WAREHOUSE_ID>" \
+     --var="alert_email=<YOUR_EMAIL>"
    ```
 6. **Azure DevOps CI/CD**: Create variable group `databricks-ais-pipeline` (`DATABRICKS_HOST`, secret `DATABRICKS_TOKEN`, `DATABRICKS_WAREHOUSE_ID`, `ALERT_EMAIL`), create an Environment named `prod` with a manual approval check, and point an Azure Pipeline at `azure-pipelines.yml`.
 

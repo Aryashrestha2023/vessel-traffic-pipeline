@@ -23,6 +23,7 @@ local = [
 
 [project.scripts]
 ais-pipeline = "ais_pipeline.cli:main"
+ais-pipeline-job = "ais_pipeline.cli:job_main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

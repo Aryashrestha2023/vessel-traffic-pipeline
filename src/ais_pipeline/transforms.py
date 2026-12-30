@@ -223,12 +223,16 @@ def split_silver_and_rejected(
     return valid_silver_df, rejected_df
 
 
-def deduplicate_silver_batch(valid_silver_df: DataFrame) -> tuple[DataFrame, int]:
+def deduplicate_silver_batch(
+    valid_silver_df: DataFrame, use_cache: bool = True
+) -> tuple[DataFrame, int]:
     """Deduplicate valid silver rows within a batch on (mmsi, base_date_time)."""
     window = Window.partitionBy("mmsi", "base_date_time").orderBy(
         F.col("_source_file").asc(), F.col("_source_row_num").asc()
     )
-    ranked = valid_silver_df.withColumn("_rn", F.row_number().over(window)).cache()
+    ranked = valid_silver_df.withColumn("_rn", F.row_number().over(window))
+    if use_cache:
+        ranked = ranked.cache()
     try:
         total_valid = ranked.count()
         deduped = ranked.filter(F.col("_rn") == 1).drop("_rn", "_source_row_num")
@@ -237,7 +241,8 @@ def deduplicate_silver_batch(valid_silver_df: DataFrame) -> tuple[DataFrame, int
         # Materialize detached DataFrame before unpersisting ranked?
         # Return filtered expression without unpersisting until caller consumes or let Spark recompute safely.
     finally:
-        ranked.unpersist()
+        if use_cache:
+            ranked.unpersist()
 
     deduped_clean = (
         valid_silver_df.withColumn("_rn", F.row_number().over(window))

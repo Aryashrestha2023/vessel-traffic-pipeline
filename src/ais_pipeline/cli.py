@@ -8,7 +8,7 @@ import sys
 from ais_pipeline.config import PipelineConfig
 from ais_pipeline.io_delta import read_delta, table_exists
 from ais_pipeline.pipeline import run_pipeline
-from ais_pipeline.spark_session import get_spark_session
+from ais_pipeline.spark_session import get_databricks_session, get_spark_session
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         schema=args.schema,
     )
 
-    spark = get_spark_session()
+    spark = get_databricks_session() if config.mode == "unity_catalog" else get_spark_session()
     try:
         result = run_pipeline(spark, config)
     except Exception as exc:
@@ -112,6 +112,17 @@ def main(argv: list[str] | None = None) -> int:
         read_delta(spark, config, "pipeline_run_log").orderBy("started_at", ascending=False).show(10, truncate=80)
 
     return 0
+
+
+def job_main() -> None:
+    """Databricks wheel task entry point.
+
+    Databricks calls this function and ignores its return value, so a failure has to
+    raise for the task to fail, retry and send the alert email.
+    """
+    exit_code = main()
+    if exit_code != 0:
+        raise RuntimeError("AIS pipeline failed. See the output above and pipeline_run_log.")
 
 
 if __name__ == "__main__":

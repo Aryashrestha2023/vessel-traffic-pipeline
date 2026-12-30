@@ -35,3 +35,8 @@ def get_spark_session(
     spark = configure_spark_with_delta_pip(builder).getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark
+
+
+def get_databricks_session() -> SparkSession:
+    """Return the session Databricks provides, without local master or Delta settings."""
+    return SparkSession.builder.getOrCreate()

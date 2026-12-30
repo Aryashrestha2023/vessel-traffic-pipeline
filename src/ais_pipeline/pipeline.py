@@ -13,10 +13,12 @@ from pyspark.sql import functions as F
 from ais_pipeline.config import PipelineConfig
 from ais_pipeline.io_delta import (
     append_run_log,
+    cache_if_supported,
     ensure_namespace,
     merge_silver,
     overwrite_gold,
     read_delta,
+    release_cache,
     write_idempotent_by_source_file,
 )
 from ais_pipeline.transforms import (
@@ -89,7 +91,9 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
 
     try:
         raw_df = _read_raw_csv(spark, config)
-        bronze_df = build_bronze_df(raw_df, run_id=run_id, ingested_at=started_at).cache()
+        bronze_df = cache_if_supported(
+            build_bronze_df(raw_df, run_id=run_id, ingested_at=started_at), config
+        )
         try:
             rows_in = bronze_df.count()
             if rows_in == 0:
@@ -108,7 +112,7 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
             valid_silver_df, rejected_df = split_silver_and_rejected(
                 bronze_df, reference_time=started_at
             )
-            rejected_cached = rejected_df.cache()
+            rejected_cached = cache_if_supported(rejected_df, config)
             try:
                 rows_rejected = rejected_cached.count()
                 write_idempotent_by_source_file(
@@ -120,9 +124,11 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
                     rows_rejected,
                 )
             finally:
-                rejected_cached.unpersist()
+                release_cache(rejected_cached, config)
 
-            deduped_df, within_batch_dups = deduplicate_silver_batch(valid_silver_df)
+            deduped_df, within_batch_dups = deduplicate_silver_batch(
+                valid_silver_df, use_cache=config.use_cache
+            )
 
             max_ts_row = deduped_df.agg(F.max("base_date_time").alias("max_ts")).collect()[0]
             max_ts = max_ts_row["max_ts"]
@@ -136,7 +142,7 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
             rows_clean, already_in_silver = merge_silver(spark, config, deduped_df)
             rows_duplicate = within_batch_dups + already_in_silver
         finally:
-            bronze_df.unpersist()
+            release_cache(bronze_df, config)
 
         reconciled = rows_clean + rows_duplicate + rows_rejected
         if reconciled != rows_in:
@@ -147,7 +153,7 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
             )
 
         # Rebuild Gold summaries deterministically from full Silver table
-        full_silver = read_delta(spark, config, "ais_silver").cache()
+        full_silver = cache_if_supported(read_delta(spark, config, "ais_silver"), config)
         try:
             overwrite_gold(
                 spark, config, "gold_ships_per_day", build_gold_ships_per_day(full_silver)
@@ -171,7 +177,7 @@ def run_pipeline(spark: SparkSession, config: PipelineConfig) -> RunResult:
                 build_gold_regional_activity(full_silver),
             )
         finally:
-            full_silver.unpersist()
+            release_cache(full_silver, config)
 
         finished_at = datetime.now(timezone.utc)
         duration_sec = round((finished_at - started_at).total_seconds(), 2)
